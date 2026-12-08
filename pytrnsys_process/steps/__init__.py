@@ -8,6 +8,7 @@ Import the module and pick steps from it::
         api.steps.SystemEnergyBalance(),
         api.steps.TankStratification("Tes1"),
         api.steps.SolarCollector("Coll"),
+        api.steps.HeatPump("Hp"),
         *api.steps.SinkEnergyBalance.for_each([60, 85, 131]),
     ]
     api.process_single_simulation(path, scenario)
@@ -30,6 +31,8 @@ from pytrnsys_process.steps.energy_balance import (
     SystemEnergyBalance,
 )
 from pytrnsys_process.steps.components import (
+    HeatPump,
+    count_starts,
     LinePlot,
     SolarCollector,
     TankStratification,
@@ -37,6 +40,7 @@ from pytrnsys_process.steps.components import (
 from pytrnsys_process.steps.plots import (
     ENERGY_UNITS,
     cumulative_energy_vs_temperature,
+    labelled_energy_balance,
 )
 
 __all__ = [
@@ -51,6 +55,9 @@ __all__ = [
     "LinePlot",
     "TankStratification",
     "SolarCollector",
+    "HeatPump",
+    "count_starts",
     "ENERGY_UNITS",
     "cumulative_energy_vs_temperature",
+    "labelled_energy_balance",
 ]

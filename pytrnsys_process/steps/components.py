@@ -8,6 +8,8 @@ names the column and suggests close matches when one is gone.
 
 import typing as _tp
 
+import pandas as _pd
+
 from pytrnsys_process.plot import plot_wrappers as _pw
 from pytrnsys_process.process import data_structures as _ds
 from pytrnsys_process.steps import base as _base
@@ -167,11 +169,7 @@ class SolarCollector(_base.Step):
         self.t_out = t_out.format(name=name)
         self.area = area.format(name=name)
         self.stagnation = stagnation
-        if energy_unit not in _plots.ENERGY_UNITS:
-            raise ValueError(
-                f"energy_unit must be one of {list(_plots.ENERGY_UNITS)}"
-            )
-        self.energy_unit = energy_unit
+        self.energy_unit = _plots.check_energy_unit(energy_unit)
 
     @property
     def name(self) -> str:
@@ -260,4 +258,160 @@ class SolarCollector(_base.Step):
         )
         ax.set_xlabel("$T_{coll,out}$ [°C]")
         ax.get_legend().remove()
+        self.save(fig, sim, "q_t")
+
+
+def count_starts(on: _pd.Series) -> int:
+    """Number of off -> on transitions of a boolean series.
+
+    With hourly data, several starts within one hour count as one.
+    """
+    on = on.astype(bool)
+    return int((on & ~on.shift(1, fill_value=False)).sum())
+
+
+class HeatPump(_base.Step):
+    """Heat pump: seasonal COP, operating hours, starts and plots.
+
+    Defaults follow
+    ``HVAC_Library_SPF/Water-Source_Heat_Pump/Lorenz/type4052.ddck``.
+    Column arguments may contain ``{name}``, which is replaced by the heat
+    pump name.
+
+    Results in ``sim.scalar`` (energies in kWh):
+
+    - ``<q_evap>_Tot``, ``<q_cond>_Tot``, ``<p_el>_Tot``: yearly totals
+    - ``<name>COP``: seasonal COP (condenser heat / compressor electricity)
+    - ``<name>HoursOn``: hours with condenser power above ``on_threshold_kw``
+    - ``<name>Starts``: off -> on transitions in the hourly data
+
+    Plots (in ``plots_folder_name``, default ``"hp"``): ``power-hourly``,
+    ``temp-hourly``, ``cop-hourly`` (only while running),
+    ``balance-monthly`` and ``q_t``.
+
+    Parameters
+    __________
+    name: str, default "Hp"
+        Name of the heat pump in the diagram (ddck prefix).
+
+    q_evap, q_cond, p_el: str
+        Powers in kW, default ``{name}QEvap_kW``, ``{name}QCond_kW``,
+        ``{name}PelComp_kW``.
+
+    t_evap_in, t_evap_out, t_cond_in, t_cond_out: str
+        Temperatures in °C, default ``{name}TEvapIn`` etc.
+
+    on_threshold_kw: float, default 1.0
+        Condenser power above which the heat pump counts as running.
+
+    energy_unit: "kWh" | "MWh" | "GWh", default "MWh"
+        Unit of the monthly and Q-T plots.
+    """
+
+    step_type = "heat_pump"
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        name: str = "Hp",
+        *,
+        q_evap: str = "{name}QEvap_kW",
+        q_cond: str = "{name}QCond_kW",
+        p_el: str = "{name}PelComp_kW",
+        t_evap_in: str = "{name}TEvapIn",
+        t_evap_out: str = "{name}TEvapOut",
+        t_cond_in: str = "{name}TCondIn",
+        t_cond_out: str = "{name}TCondOut",
+        on_threshold_kw: float = 1.0,
+        energy_unit: str = "MWh",
+        **step_kwargs: _tp.Any,
+    ) -> None:
+        step_kwargs.setdefault("plots_folder_name", "hp")
+        super().__init__(**step_kwargs)
+        self.heat_pump = name
+        self.q_evap = q_evap.format(name=name)
+        self.q_cond = q_cond.format(name=name)
+        self.p_el = p_el.format(name=name)
+        self.temperatures = [
+            t.format(name=name)
+            for t in (t_evap_in, t_evap_out, t_cond_in, t_cond_out)
+        ]
+        self.on_threshold_kw = on_threshold_kw
+        self.energy_unit = _plots.check_energy_unit(energy_unit)
+
+    @property
+    def name(self) -> str:
+        return f"heat_pump_{self.heat_pump}"
+
+    def required_columns(
+        self, sim: _ds.Simulation
+    ) -> dict[_base.Resolution, list[str]]:
+        powers = [self.q_evap, self.q_cond, self.p_el]
+        return {"hourly": powers + self.temperatures, "monthly": powers}
+
+    def run(self, sim: _ds.Simulation) -> None:
+        self.calculate(sim)
+        self.plot(sim)
+
+    def is_on(self, sim: _ds.Simulation) -> _pd.Series:
+        """Hourly running state."""
+        return sim.hourly[self.q_cond] > self.on_threshold_kw
+
+    # ----------------------------------------------------------- calculations
+    def calculate(self, sim: _ds.Simulation) -> None:
+        """Yearly results into ``sim.scalar``."""
+        hp = self.heat_pump
+        self.add_total(sim, self.q_evap)
+        q_cond = self.add_total(sim, self.q_cond)
+        p_el = self.add_total(sim, self.p_el)
+        cop = q_cond / p_el if p_el else float("nan")
+        self.set_scalar(sim, f"{hp}COP", cop)
+        on = self.is_on(sim)
+        self.set_scalar(sim, f"{hp}HoursOn", int(on.sum()))
+        self.set_scalar(sim, f"{hp}Starts", count_starts(on))
+
+    # ------------------------------------------------------------------ plots
+    def plot(self, sim: _ds.Simulation) -> None:
+        """Export the plots of the heat pump."""
+        hourly, monthly = sim.hourly, sim.monthly
+        unit = self.energy_unit
+
+        fig, ax = _pw.line_plot(hourly, [self.q_cond, self.q_evap, self.p_el])
+        ax.set_ylabel("Power [kW]")
+        ax.legend(["Condenser", "Evaporator", "Compressor"])
+        ax.grid(True)
+        self.save(fig, sim, "power-hourly")
+
+        fig, ax = _pw.line_plot(hourly, self.temperatures)
+        ax.set_ylabel("Temperature [°C]")
+        ax.legend(
+            ["Evaporator in", "Evaporator out", "Condenser in", "Condenser out"]
+        )
+        ax.grid(True)
+        self.save(fig, sim, "temp-hourly")
+
+        cop = (hourly[self.q_cond] / hourly[self.p_el]).where(self.is_on(sim))
+        fig, ax = _pw.line_plot(
+            _pd.DataFrame({"COP": cop}), ["COP"], use_legend=False
+        )
+        ax.set_ylabel("COP [-]")
+        ax.grid(True)
+        self.save(fig, sim, "cop-hourly")
+
+        fig, _ = _plots.labelled_energy_balance(
+            monthly,
+            inputs={self.p_el: "Compressor", self.q_evap: "Evaporator"},
+            outputs={self.q_cond: "Condenser"},
+            energy_unit=unit,
+        )
+        self.save(fig, sim, "balance-monthly")
+
+        fig, ax = _plots.cumulative_energy_vs_temperature(
+            hourly,
+            [
+                (self.q_evap, self.temperatures[1]),
+                (self.q_cond, self.temperatures[3]),
+            ],
+            unit,
+        )
+        ax.legend(["Evaporator", "Condenser"])
         self.save(fig, sim, "q_t")

@@ -30,6 +30,7 @@ from pytrnsys_process.process import (
     process_whole_result_set,
     process_whole_result_set_parallel,
 )
+from pytrnsys_process import steps
 from pytrnsys_process.util import (
     export_plots_in_configured_formats,
     load_simulation_from_pickle,
@@ -61,4 +62,5 @@ __all__ = [
     "get_date_time_axis_locator_and_formatter",
     "get_frequency_of_data",
     "format_date_time_twin_axis",
+    "steps",
 ]
